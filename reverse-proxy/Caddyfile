@@ -1,0 +1,17 @@
+gemini.example.com {
+    @options method OPTIONS
+    route @options {
+        header Access-Control-Allow-Origin *
+        header Access-Control-Allow-Methods "GET, POST, OPTIONS"
+        header Access-Control-Allow-Headers "Authorization, Content-Type, x-goog-api-key, Accept"
+        header Access-Control-Max-Age 86400
+        respond 204
+    }
+    reverse_proxy https://generativelanguage.googleapis.com {
+        header_up Host generativelanguage.googleapis.com
+        flush_interval -1
+    }
+    header Access-Control-Allow-Origin *
+    header Access-Control-Allow-Methods "GET, POST, OPTIONS"
+    header Access-Control-Allow-Headers "Authorization, Content-Type, x-goog-api-key, Accept"
+}

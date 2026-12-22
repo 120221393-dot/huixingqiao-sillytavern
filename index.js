@@ -747,6 +747,13 @@ async function copyDiagnostics() {
     notify(ok ? '诊断信息已复制到剪贴板。' : '复制失败，请展开诊断信息手动选择文本。', ok ? 'success' : 'warning');
 }
 
+/** 复制任意文本（工作台里的反代模板、诊断等）。 */
+async function copyText(text, okMessage = '已复制到剪贴板。', failMessage = '复制失败，请手动选择文本复制。') {
+    const ok = await copyToClipboard(String(text ?? ''));
+    notify(ok ? okMessage : failMessage, ok ? 'success' : 'warning');
+    return ok;
+}
+
 /* ------------------------------------------------------------------ 快照 */
 
 function getSnapshot() {
@@ -954,6 +961,7 @@ function controllerApi() {
         clearRecords: clearAllRecords,
         setFloating,
         copyDiagnostics,
+        copyText,
         getDiagnosticsText,
         openApiPanel: openApiPanelAction,
         openDrawer: () => ui?.openDrawer(),
