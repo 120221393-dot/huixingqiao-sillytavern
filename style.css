@@ -1,86 +1,652 @@
+/* 汇星桥 · SillyTavern 扩展样式
+ * 颜色全部基于酒馆主题变量（SmartTheme*）并带深浅通用的回退值，
+ * 在亮色 / 暗色主题下都保持可读；只有品牌渐变与状态点使用固定色。
+ */
+
+/* ------------------------------------------------------------------ 抽屉与品牌 */
+
+.hxq-drawer {
+    margin-bottom: 6px;
+}
+
+.hxq-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+}
+
+.hxq-header .inline-drawer-icon {
+    margin-left: auto;
+    flex: 0 0 auto;
+}
+
+.hxq-logo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    border-radius: 28%;
+    background: linear-gradient(135deg, #3446c8 0%, #5b6cff 36%, #8b5cf6 68%, #22c3d6 100%);
+    box-shadow: 0 2px 8px rgba(60, 72, 200, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    padding: 4px;
+    overflow: hidden;
+}
+
+.hxq-logo svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.hxq-logo-md {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+}
+
+.hxq-logo-sm {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    padding: 3px;
+}
+
+.hxq-header-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.25;
+}
+
+.hxq-header-text > b {
+    font-size: 15px;
+    letter-spacing: 0.3px;
+}
+
+.hxq-header-sub {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+    font-size: 11.5px;
+    opacity: 0.78;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.hxq-content {
+    padding-top: 8px;
+}
+
 .hxq-panel {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 8px;
-    padding: 10px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
-    border-radius: 6px;
+    gap: 9px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--SmartThemeBodyColor, inherit);
+    text-align: left;
 }
+
+/* ------------------------------------------------------------------ 状态点 */
+
+.hxq-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+    background: #8d95a8;
+    vertical-align: middle;
+}
+
+.hxq-dot-ok {
+    background: #2ecc71;
+    box-shadow: 0 0 0 2px rgba(46, 204, 113, 0.22);
+}
+
+.hxq-dot-warn {
+    background: #f0a132;
+    box-shadow: 0 0 0 2px rgba(240, 161, 50, 0.22);
+}
+
+.hxq-dot-err {
+    background: #ef5350;
+    box-shadow: 0 0 0 2px rgba(239, 83, 80, 0.22);
+}
+
+.hxq-dot-busy {
+    background: #5b9dff;
+    animation: hxq-dot-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes hxq-dot-pulse {
+    0%, 100% { transform: scale(1); opacity: 0.95; }
+    50% { transform: scale(1.45); opacity: 0.55; }
+}
+
+/* ------------------------------------------------------------------ 横幅与卡片 */
+
+.hxq-banner {
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 160, 0.32));
+    border-left: 3px solid #6c7cff;
+    background: rgba(128, 128, 160, 0.10);
+    font-size: 12px;
+    line-height: 1.55;
+    word-break: break-word;
+}
+
+.hxq-banner-ok {
+    border-left-color: #2ecc71;
+}
+
+.hxq-banner-warn {
+    border-left-color: #f0a132;
+}
+
+.hxq-banner-error {
+    border-left-color: #ef5350;
+}
+
+.hxq-banner-inline {
+    background: transparent;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: 0;
+    padding: 2px 0 2px 9px;
+}
+
+.hxq-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 11px 12px;
+    border-radius: 13px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 160, 0.28));
+    background: var(--SmartThemeBlurTintColor, rgba(128, 128, 160, 0.10));
+}
+
+.hxq-card-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+}
+
+.hxq-card-title > i {
+    color: var(--SmartThemeQuoteColor, #7b8bff);
+    font-size: 12.5px;
+}
+
+.hxq-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(128, 128, 160, 0.36);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.5;
+    opacity: 0.86;
+    white-space: nowrap;
+}
+
+.hxq-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: rgba(128, 128, 160, 0.20);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ 布局与按钮 */
 
 .hxq-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-}
-
-.hxq-label {
-    flex: 0 0 auto;
-    min-width: 4.5em;
-    font-weight: 600;
-    opacity: 0.9;
-}
-
-.hxq-input {
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: 4px 8px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
-    border-radius: 4px;
-    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
-    color: inherit;
-    font-family: inherit;
-}
-
-.hxq-input:focus {
-    outline: 1px solid var(--SmartThemeQuoteColor, #8a7fd8);
-}
-
-.hxq-hint {
-    font-size: 0.85em;
-    line-height: 1.5;
-    opacity: 0.75;
+    gap: 7px;
+    flex-wrap: wrap;
 }
 
 .hxq-actions {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 7px;
     flex-wrap: wrap;
 }
 
-.hxq-button {
-    padding: 4px 12px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+.hxq-grow {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.hxq-panel input.text_pole,
+.hxq-panel select.text_pole,
+.hxq-slot input.text_pole,
+.hxq-slot select.text_pole {
+    min-height: 32px;
+    height: auto;
+    padding: 5px 9px;
+    font-size: 12.5px;
+    border-radius: 9px;
+}
+
+.hxq-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 32px;
+    height: auto;
+    padding: 5px 11px !important;
+    border-radius: 9px !important;
+    font-size: 12.5px !important;
+    line-height: 1.3;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    transition: filter 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hxq-btn i {
+    font-size: 11.5px;
+}
+
+.hxq-btn:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+
+.hxq-btn:active:not(:disabled) {
+    transform: translateY(1px);
+}
+
+.hxq-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.hxq-icon-btn {
+    width: 34px;
+    padding: 5px 0 !important;
+    flex: 0 0 auto;
+}
+
+.hxq-btn-accent {
+    border-color: rgba(108, 124, 255, 0.55) !important;
+}
+
+.hxq-btn-primary {
+    background: linear-gradient(135deg, #4d5ee6 0%, #7156ef 55%, #8b5cf6 100%) !important;
+    border: 1px solid transparent !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 10px rgba(77, 94, 230, 0.32);
+}
+
+.hxq-btn-primary:hover:not(:disabled) {
+    box-shadow: 0 3px 14px rgba(77, 94, 230, 0.45);
+}
+
+.hxq-working {
+    animation: hxq-working-pulse 1s ease-in-out infinite;
+}
+
+@keyframes hxq-working-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.62; }
+}
+
+/* ------------------------------------------------------------------ 文本 */
+
+.hxq-hint {
+    font-size: 12px;
+    line-height: 1.55;
+    opacity: 0.82;
+    word-break: break-word;
+}
+
+.hxq-hint code,
+.hxq-steps code {
+    padding: 0 4px;
     border-radius: 4px;
-    background: var(--SmartThemeBlurTintColor, rgba(255, 255, 255, 0.08));
-    color: inherit;
-    cursor: pointer;
-    font-family: inherit;
+    background: rgba(128, 128, 160, 0.20);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    word-break: break-all;
 }
 
-.hxq-button:hover {
-    background: var(--SmartThemeQuoteColor, rgba(138, 127, 216, 0.25));
-}
-
-.hxq-status {
-    min-height: 1.4em;
-    font-size: 0.9em;
+.hxq-error {
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(239, 83, 80, 0.42);
+    background: rgba(239, 83, 80, 0.12);
+    font-size: 12px;
     line-height: 1.5;
-    opacity: 0.85;
+    word-break: break-word;
 }
 
-.hxq-status[data-tone="ok"] {
-    color: var(--SmartThemeQuoteColor, #7fd88a);
+.hxq-status-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    word-break: break-word;
 }
 
-.hxq-status[data-tone="warn"] {
-    color: #d8b47f;
+.hxq-status-line .hxq-dot {
+    margin-top: 5px;
 }
 
-.hxq-status[data-tone="error"] {
-    color: #e07f7f;
+.hxq-steps {
+    margin: 0;
+    padding-left: 17px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    line-height: 1.55;
+    opacity: 0.9;
 }
 
-.hxq-status[data-tone="pending"] {
+.hxq-steps li::marker {
+    font-weight: 600;
+    opacity: 0.75;
+}
+
+/* ------------------------------------------------------------------ 模型目录 */
+
+.hxq-model-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 340px;
+    overflow-y: auto;
+    padding-right: 3px;
+}
+
+.hxq-group-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+}
+
+.hxq-group-title {
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.hxq-group-hint {
+    font-size: 11px;
     opacity: 0.6;
+}
+
+.hxq-group-count {
+    margin-left: auto;
+    font-size: 11px;
+    opacity: 0.65;
+}
+
+.hxq-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.hxq-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(128, 128, 160, 0.32);
+    background: rgba(128, 128, 160, 0.10);
+    color: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.3;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.hxq-chip:hover {
+    border-color: rgba(108, 124, 255, 0.72);
+    background: rgba(108, 124, 255, 0.16);
+    transform: translateY(-1px);
+}
+
+.hxq-chip-id {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.hxq-chip i {
+    font-size: 10px;
+    color: #ffe08a;
+    flex: 0 0 auto;
+}
+
+.hxq-chip-selected {
+    background: linear-gradient(135deg, rgba(77, 94, 230, 0.92), rgba(124, 92, 240, 0.92)) !important;
+    border-color: transparent !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 9px rgba(77, 94, 230, 0.32);
+}
+
+.hxq-empty {
+    padding: 12px 10px;
+    border-radius: 10px;
+    border: 1px dashed rgba(128, 128, 160, 0.38);
+    font-size: 12px;
+    line-height: 1.6;
+    opacity: 0.78;
+    text-align: center;
+}
+
+/* ------------------------------------------------------------------ 测试结果 */
+
+.hxq-result {
+    padding: 9px 10px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    word-break: break-word;
+}
+
+.hxq-result-ok {
+    border: 1px solid rgba(46, 204, 113, 0.38);
+    background: rgba(46, 204, 113, 0.10);
+}
+
+.hxq-result-err {
+    border: 1px solid rgba(239, 83, 80, 0.38);
+    background: rgba(239, 83, 80, 0.10);
+}
+
+.hxq-result-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-weight: 700;
+}
+
+.hxq-result-head i {
+    font-size: 12.5px;
+}
+
+.hxq-result-ok .hxq-result-head i {
+    color: #2ecc71;
+}
+
+.hxq-result-err .hxq-result-head i {
+    color: #ef5350;
+}
+
+.hxq-result-meta {
+    font-weight: 400;
+    font-size: 11.5px;
+    opacity: 0.76;
+}
+
+.hxq-result-body {
+    margin-top: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.hxq-result-usage {
+    margin-top: 5px;
+    font-size: 11px;
+    opacity: 0.68;
+}
+
+/* ------------------------------------------------------------------ 诊断 */
+
+.hxq-details summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.hxq-details summary::-webkit-details-marker {
+    display: none;
+}
+
+.hxq-details summary::after {
+    content: "▾";
+    margin-left: auto;
+    font-size: 12px;
+    opacity: 0.6;
+    transition: transform 0.15s ease;
+}
+
+.hxq-details[open] summary::after {
+    transform: rotate(180deg);
+}
+
+.hxq-pre {
+    margin: 2px 0 0;
+    padding: 9px 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(128, 128, 160, 0.25);
+    background: rgba(128, 128, 160, 0.12);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 260px;
+    overflow: auto;
+    user-select: text;
+}
+
+/* ------------------------------------------------------------------ Provider 卡片插槽 */
+
+.hxq-slot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px 11px;
+    border-radius: 12px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 160, 0.30));
+    background: rgba(128, 128, 160, 0.08);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.hxq-slot-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+}
+
+.hxq-slot-head .hxq-tag {
+    margin-left: auto;
+}
+
+.hxq-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+}
+
+.hxq-field > span {
+    font-size: 11.5px;
+    font-weight: 600;
+    opacity: 0.82;
+}
+
+.hxq-slot .hxq-btn {
+    min-height: 30px;
+    padding: 4px 10px !important;
+    font-size: 12px !important;
+}
+
+/* ------------------------------------------------------------------ 页脚与动效 */
+
+.hxq-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 1px 2px 2px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    opacity: 0.72;
+}
+
+.hxq-link {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.hxq-link:hover {
+    opacity: 1;
+}
+
+.hxq-flash {
+    animation: hxq-flash-ring 0.9s ease-out 1;
+    border-radius: 12px;
+}
+
+@keyframes hxq-flash-ring {
+    0% { box-shadow: 0 0 0 2px rgba(108, 124, 255, 0.65); }
+    100% { box-shadow: 0 0 0 12px rgba(108, 124, 255, 0); }
+}
+
+@media (max-width: 560px) {
+    .hxq-card {
+        padding: 10px;
+    }
+
+    .hxq-btn {
+        flex: 1 1 auto;
+    }
+
+    .hxq-model-groups {
+        max-height: 300px;
+    }
 }
