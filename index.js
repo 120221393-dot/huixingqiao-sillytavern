@@ -1,28 +1,49 @@
 /**
- * 汇星桥 · SillyTavern 扩展入口
+ * 汇星桥 · SillyTavern 扩展入口（v3）
  *
- * 职责：
- * 1. 酒馆 1.20.0+：通过 Custom Providers API 注册原生 Provider「汇星桥」。
- * 2. 更老的酒馆（没有 Custom Providers API）：自动降级为兼容模式，一键把网关参数写入
- *    内置的 Custom (OpenAI-compatible) 连接，并继续提供管理面板与思考等级。
- * 3. 在「扩展」设置面板挂载汇星桥管理面板：地址、检测、接入、临时密钥验证、模型目录、
- *    默认模型、思考等级、测试对话、诊断信息。
- * 4. 无论原生还是兼容模式，都通过 CHAT_COMPLETION_SETTINGS_READY 为请求追加思考后缀。
+ * 能力总览：
+ * 1. 内置网关（不需要 APK）：扩展在酒馆页面内拦截发往哨兵地址的
+ *    /api/backends/chat-completions/{status,generate} 请求，由内置引擎直接调用
+ *    Gemini API 免费 Key 池（ai- 渠道），实现多 Key 轮询、RPM/TPM/RPD 限额、冷却切换、
+ *    思考等级、流式透传与调用记录；只要酒馆页面开着，网关就在运行（无需后台服务）。
+ * 2. 外部网关（APK）：保留 v2 的全部能力，连接汇星桥 App 的本地服务，支持 pg-/ver-/rb- 渠道。
+ * 3. 魔法棒菜单入口：在酒馆聊天输入框左下角的魔法棒菜单（#extensionsMenu）里加入「汇星桥」，
+ *    打开全屏工作台（概览 / 密钥 / 模型 / 记录 / 网络 / 设置）。
+ * 4. 悬浮窗：页面内可拖动的悬浮窗，可在工作台开关并调节大小与不透明度。
+ * 5. 兼容旧版酒馆：没有 Custom Providers API 时自动使用内置 Custom 连接。
  */
 
 import {
-    DEFAULT_BASE_URL,
+    AISTUDIO_KEY_URL,
     EXCLUDE_BODY_YAML,
+    GEMINI_API_BASE,
     THINKING_SUFFIXES,
     VERSION,
-    clampModel,
+    aiModelCatalog,
     displayUrl,
     formatMs,
+    isInternalBaseUrl,
+    maskKey,
     normalizeBaseUrl,
+    normalizeGeminiBase,
+    parseAiModel,
+    parseKeyLines,
     withThinkingSuffix,
 } from './lib/config.js';
-import { probeGateway, testChatCompletion } from './lib/gateway.js';
-import { getNativeApi, registerNativeProvider, updateNativeProvider } from './lib/native.js';
+import { createEngine } from './lib/engine.js';
+import { createFloating } from './lib/floating.js';
+import { LOGO_SVG, dotClassFor, el } from './lib/dom.js';
+import { getNativeApi, registerNativeProvider, targetBaseUrl, updateNativeProvider } from './lib/native.js';
+import { probeGatewayViaSt, testChatViaSt } from './lib/st-proxy.js';
+import {
+    addKeysToSettings,
+    clearRecords,
+    findKey,
+    loadRecords,
+    readSettings,
+    removeKeyFromSettings,
+    saveSettings,
+} from './lib/store.js';
 import {
     applyCompatConnection,
     applyModelToConnection,
@@ -30,17 +51,20 @@ import {
     fillCustomUrl,
     focusCustomKey,
     getContext,
-    isCompatConnectionActive,
     notify,
     openApiPanel,
     readConnectionInfo,
-    readSettings,
-    saveSettings,
     selectNativeConnection,
+    sleep,
 } from './lib/st-bridge.js';
 import { createUi } from './lib/ui.js';
+import { createWorkbench } from './lib/workbench.js';
 
 let ui = null;
+let engine = null;
+let workbench = null;
+let floating = null;
+let wandEntry = null;
 
 const state = {
     mode: 'idle', // idle | native | compat
@@ -49,99 +73,136 @@ const state = {
     listeners: [],
     activated: false,
     mountingTimer: null,
+    tickTimer: null,
+    tickCount: 0,
     busy: {
         probe: false,
-        models: false,
         test: false,
-        saving: false,
         select: false,
         compat: false,
+        toggling: false,
+        saving: false,
+        upstreamTest: false,
+        testingAllKeys: false,
+        keyTests: {},
     },
     lastProbe: null,
-    keyStatus: { tone: 'idle', text: '尚未检测' },
-    models: [],
-    modelsVersion: 0,
     testResult: null,
-    testVersion: 0,
-    addressError: '',
+    keyTests: {},
+    upstreamTest: null,
     ephemeralKey: '',
-    nativeSelected: false,
-    compatSelected: false,
-    autoProbed: false,
+    externalModels: [],
+    modelsVersion: 0,
+    recordFilter: 'all',
+    selectedRecordId: null,
+    target: null,
+    selected: false,
+    connectedNative: false,
+    version: 0,
+    workbenchOpen: false,
 };
 
+function bump() {
+    state.version += 1;
+}
+
 function refresh() {
-    try {
-        ui?.update();
-    } catch (error) {
-        console.warn('[汇星桥] 刷新面板失败：', error);
-    }
+    try { ui?.update(); } catch (error) { console.warn('[汇星桥] 刷新抽屉失败：', error); }
+    try { workbench?.update(); } catch (error) { console.warn('[汇星桥] 刷新工作台失败：', error); }
+    try { floating?.update(); } catch (error) { console.warn('[汇星桥] 刷新悬浮窗失败：', error); }
+    try { updateWandDot(); } catch { /* 忽略 */ }
+}
+
+/* ------------------------------------------------------------------ 连接状态 */
+
+function computeConnectionTarget(ctx = getContext()) {
+    const settings = readSettings(ctx);
+    const info = readConnectionInfo(ctx);
+    if (info.source !== 'custom') return { target: null, info, settings };
+    if (isInternalBaseUrl(info.customUrl || '')) return { target: 'internal', info, settings };
+    const normalized = normalizeBaseUrl(info.customUrl || '');
+    const base = normalizeBaseUrl(settings.baseUrl);
+    if (normalized.ok && base.ok && normalized.url === base.url) return { target: 'external', info, settings };
+    return { target: null, info, settings };
 }
 
 function updateSelectionFlags() {
     const ctx = getContext();
-    let activeId = null;
-    try {
-        activeId = ctx?.customProviders?.active?.() ?? null;
-    } catch {
-        activeId = null;
-    }
-    state.nativeSelected = state.mode === 'native'
+    const { target, info } = computeConnectionTarget(ctx);
+    const activeId = info.activeProviderId;
+    state.target = target;
+    state.connectedNative = state.mode === 'native'
         && Boolean(state.registration)
         && activeId === state.registration.id;
-    state.compatSelected = state.mode === 'compat'
-        && isCompatConnectionActive(readSettings(ctx).baseUrl);
+    state.selected = state.mode === 'native'
+        ? Boolean(state.connectedNative)
+        : (state.mode === 'compat' && info.source === 'custom' && Boolean(target));
+}
+
+function isExternalConnectionActive(baseUrl) {
+    const info = readConnectionInfo();
+    if (info.source !== 'custom') return false;
+    const normalized = normalizeBaseUrl(info.customUrl || '');
+    const base = normalizeBaseUrl(baseUrl);
+    return normalized.ok && base.ok && normalized.url === base.url;
 }
 
 /* ------------------------------------------------------------------ 设置操作 */
 
+function saveAndRefresh({ notifyUser = false, message = '', tone = 'success' } = {}) {
+    saveSettings();
+    updateSelectionFlags();
+    bump();
+    refresh();
+    if (notifyUser && message) notify(message, tone);
+}
+
+function syncProviderDefinition(settings = readSettings()) {
+    if (state.mode === 'native' && state.registration) {
+        try {
+            updateNativeProvider(state.registration, settings);
+        } catch (error) {
+            console.warn('[汇星桥] 更新 Provider 定义失败：', error);
+            return error instanceof Error ? error.message : String(error);
+        }
+    }
+    return '';
+}
+
 /**
- * 校验并保存网关地址，同时更新 Provider 默认值与正在使用中的连接。
- * @param {string} raw
- * @param {{ notifyUser?: boolean }} [options]
+ * 校验并保存外部网关地址。
+ * @returns {{ ok: true, url: string } | { ok: false, error: string }}
  */
 function applyAddress(raw, { notifyUser = true } = {}) {
-    state.addressError = '';
     const normalized = normalizeBaseUrl(raw);
     if (!normalized.ok) {
-        state.addressError = normalized.error;
-        refresh();
+        if (notifyUser) notify(normalized.error, 'error');
         return normalized;
     }
-
     const ctx = getContext();
     const settings = readSettings(ctx);
     const previous = settings.baseUrl;
     const changed = normalized.url !== previous;
-    const wasNativeActive = state.mode === 'native' && state.nativeSelected;
-    const wasCompatActive = state.mode === 'compat' && isCompatConnectionActive(previous);
+    const wasExternal = isExternalConnectionActive(previous);
 
     settings.baseUrl = normalized.url;
     saveSettings(ctx);
 
     let warning = '';
-    if (state.mode === 'native' && state.registration) {
-        try {
-            updateNativeProvider(state.registration, settings);
-        } catch (error) {
-            warning = error instanceof Error ? error.message : String(error);
-            console.warn('[汇星桥] 更新 Provider 默认值失败：', error);
-        }
-    }
-
     if (changed) {
         state.lastProbe = null;
-        state.models = [];
+        state.externalModels = [];
         state.modelsVersion += 1;
-        state.keyStatus = { tone: 'idle', text: '地址已变更，请重新检测。' };
-        if (wasNativeActive || wasCompatActive) {
-            // 通过官方输入框事件写入，让酒馆自行完成密钥与端点绑定关系的校验/重绑。
+        if (wasExternal) {
             fillCustomUrl(normalized.url);
-            warning = warning || '当前连接正在使用新地址，请在 API 连接里重新选择密钥并点击 Connect。';
+            warning = '当前连接正在使用新地址，请在酒馆 API 连接页重新确认密钥并点击 Connect。';
+        }
+        if (state.mode === 'native' && state.registration && settings.gatewayMode === 'external') {
+            warning = syncProviderDefinition(settings) || warning;
         }
     }
-
     updateSelectionFlags();
+    bump();
     refresh();
 
     if (notifyUser) {
@@ -152,261 +213,491 @@ function applyAddress(raw, { notifyUser = true } = {}) {
     return normalized;
 }
 
-function saveAddressFromInput() {
-    const input = document.getElementById('hxq-url-input');
-    const raw = input ? input.value : readSettings().baseUrl;
-    applyAddress(raw);
+function saveExternalAddress(raw) {
+    return applyAddress(raw, { notifyUser: true });
+}
+
+function setUpstreamBase(raw) {
+    const normalized = normalizeGeminiBase(raw);
+    if (!normalized.ok) {
+        notify(normalized.error, 'error');
+        return normalized;
+    }
+    const settings = readSettings();
+    const changed = settings.internal.upstreamBase !== normalized.url;
+    settings.internal.upstreamBase = normalized.url;
+    saveSettings();
+    state.upstreamTest = null;
+    if (changed) {
+        bump();
+        refresh();
+        notify(normalized.url ? `Gemini 上游地址已保存：${displayUrl(normalized.url)}` : `已恢复默认 Gemini 上游地址：${displayUrl(GEMINI_API_BASE)}`, 'success');
+    }
+    return normalized;
+}
+
+async function probeUpstream() {
+    if (state.busy.upstreamTest) return;
+    state.busy.upstreamTest = true;
+    bump();
+    refresh();
+    const result = await engine.testUpstream();
+    state.busy.upstreamTest = false;
+    state.upstreamTest = result;
+    bump();
+    refresh();
+    notify(result.message, result.ok ? 'success' : 'error');
+}
+
+function setGatewayMode(mode) {
+    if (mode !== 'internal' && mode !== 'external') return;
+    const settings = readSettings();
+    if (settings.gatewayMode === mode) return;
+    settings.gatewayMode = mode;
+    saveSettings();
+    const warning = syncProviderDefinition(settings);
+    updateSelectionFlags();
+    const target = targetBaseUrl(settings);
+    const connected = state.mode === 'native' ? state.connectedNative : (state.selected && state.target);
+    if (connected) {
+        fillCustomUrl(target);
+        updateSelectionFlags();
+    }
+    bump();
+    refresh();
+    const label = mode === 'internal' ? '内置网关' : '外部网关（APK）';
+    if (warning) {
+        notify(`已切换到${label}，但更新 Provider 默认值失败：${warning}`, 'warning');
+    } else if (connected) {
+        notify(mode === 'internal'
+            ? '已切换到内置网关，并更新了当前连接地址；无需在酒馆填写 API Key。'
+            : '已切换到外部网关（APK），并更新了当前连接地址；请在酒馆 API 连接页填入 App 的本地 API Key 并 Connect。',
+        mode === 'internal' ? 'success' : 'info');
+    } else {
+        notify(`已切换到${label}；点击「接入酒馆」完成连接。`, 'info');
+    }
 }
 
 function setThinking(level) {
     const normalized = typeof level === 'string' ? level.trim().toLowerCase() : '';
     const settings = readSettings();
     settings.thinking = THINKING_SUFFIXES.includes(`-${normalized}`) ? normalized : '';
-    saveSettings();
-    updateSelectionFlags();
-    refresh();
+    saveAndRefresh();
 }
 
 function setFavoriteModel(model) {
-    const id = clampModel(model);
+    const id = String(model ?? '').trim().slice(0, 256);
     if (!id) return;
     const ctx = getContext();
     const settings = readSettings(ctx);
     settings.model = id;
     saveSettings(ctx);
-
-    if (state.mode === 'native' && state.registration) {
-        try {
-            updateNativeProvider(state.registration, settings);
-        } catch (error) {
-            console.warn('[汇星桥] 更新默认模型失败：', error);
-        }
-    }
+    const warning = syncProviderDefinition(settings);
     updateSelectionFlags();
-    if (state.nativeSelected || isCompatConnectionActive(settings.baseUrl)) {
+    if (state.mode === 'native' ? state.connectedNative : state.selected) {
         applyModelToConnection(id);
     }
-    state.modelsVersion += 1; // 让模型 chip 高亮刷新
+    bump();
     refresh();
-    notify(`默认模型已设为：${id}`, 'success');
+    notify(warning
+        ? `默认模型已设为：${id}（但更新 Provider 默认值失败：${warning}）`
+        : `默认模型已设为：${id}`, warning ? 'warning' : 'success');
+}
+
+function toggleGateway() {
+    if (state.busy.toggling) return;
+    const settings = readSettings();
+    settings.internal.running = settings.internal.running === false;
+    saveSettings();
+    bump();
+    refresh();
+    if (settings.internal.running) {
+        const count = settings.internal.keys.filter((key) => key.enabled !== false && key.key).length;
+        notify(count ? `内置网关已启动（${count} 个 Key 可用）。` : '内置网关已启动，但还没有添加 Key：请到「密钥」里添加 Gemini API 免费 Key。',
+            count ? 'success' : 'warning');
+    } else {
+        notify('内置网关已停止：酒馆的新请求会收到「网关已停止」提示。', 'info');
+    }
+}
+
+/* ------------------------------------------------------------------ Key 管理 */
+
+async function testSingleKey(id, { silent = false } = {}) {
+    const settings = readSettings();
+    const entry = findKey(settings, id);
+    if (!entry) return null;
+    if (state.busy.keyTests[id]) return null;
+    state.busy.keyTests[id] = true;
+    bump();
+    refresh();
+    const result = await engine.testKey(entry.key);
+    delete state.busy.keyTests[id];
+    state.keyTests[id] = result;
+    bump();
+    refresh();
+    if (!silent) {
+        notify(result.ok ? `${entry.label}：${result.message}` : `${entry.label} 不可用：${result.message}`, result.ok ? 'success' : 'error');
+    }
+    return result;
+}
+
+function testKey(id) {
+    return testSingleKey(id, { silent: false });
+}
+
+async function testAllKeys() {
+    if (state.busy.testingAllKeys) return;
+    const keys = readSettings().internal.keys.filter((key) => key.enabled !== false && key.key);
+    if (!keys.length) {
+        notify('没有可测试的 Key。', 'warning');
+        return;
+    }
+    state.busy.testingAllKeys = true;
+    bump();
+    refresh();
+    let okCount = 0;
+    for (const key of keys) {
+        const result = await testSingleKey(key.id, { silent: true });
+        if (result?.ok) okCount += 1;
+    }
+    state.busy.testingAllKeys = false;
+    bump();
+    refresh();
+    notify(`批量验证完成：${okCount}/${keys.length} 个 Key 可用。`, okCount === keys.length ? 'success' : 'warning');
+}
+
+function addKeys(rawText) {
+    const { keys, rejected } = parseKeyLines(rawText);
+    if (!keys.length) {
+        notify(rejected.length ? '没有识别到合法的 Key（应为 12 位以上的字母数字串，支持每行一个）' : '请先粘贴要添加的 Key。', 'warning');
+        return { added: 0, duplicates: 0, rejected: rejected.length };
+    }
+    const settings = readSettings();
+    const result = addKeysToSettings(settings, rawText);
+    saveSettings();
+    bump();
+    refresh();
+    if (result.added.length) {
+        notify(`已添加 ${result.added.length} 个 Key${result.duplicates ? `，跳过重复 ${result.duplicates} 个` : ''}${rejected.length ? `，忽略格式不对 ${rejected.length} 行` : ''}。`, 'success');
+        void (async () => {
+            for (const entry of result.added) {
+                await testSingleKey(entry.id, { silent: true });
+            }
+        })();
+    } else {
+        notify(`没有新增 Key${result.duplicates ? `（${result.duplicates} 个已存在）` : ''}${rejected.length ? `，${rejected.length} 行格式不对` : ''}。`, 'info');
+    }
+    return { added: result.added.length, duplicates: result.duplicates, rejected: rejected.length };
+}
+
+function removeKey(id) {
+    const settings = readSettings();
+    const entry = findKey(settings, id);
+    if (!entry) return;
+    removeKeyFromSettings(settings, id);
+    saveSettings();
+    delete state.keyTests[id];
+    bump();
+    refresh();
+    notify(`已删除 ${entry.label}。`, 'info');
+}
+
+function toggleKey(id, enabled) {
+    const settings = readSettings();
+    const entry = findKey(settings, id);
+    if (!entry) return;
+    entry.enabled = Boolean(enabled);
+    saveSettings();
+    bump();
+    refresh();
+    notify(`${entry.label} 已${entry.enabled ? '启用' : '停用'}。`, 'info');
+}
+
+function renameKey(id, label) {
+    const settings = readSettings();
+    const entry = findKey(settings, id);
+    if (!entry) return;
+    const next = String(label ?? '').trim().slice(0, 40);
+    if (!next) return;
+    entry.label = next;
+    saveSettings();
+    bump();
+    refresh();
+}
+
+function openKeyPage() {
+    try {
+        const popup = typeof globalThis.open === 'function'
+            ? globalThis.open(AISTUDIO_KEY_URL, 'hxq-aistudio', 'popup=yes,width=560,height=780,noopener=no')
+            : null;
+        if (!popup) {
+            notify(`浏览器拦截了弹窗：请允许本站弹出窗口，或手动打开 ${AISTUDIO_KEY_URL}`, 'warning');
+            return null;
+        }
+        notify('已打开 AI Studio 领取 Key 窗口：登录 Google 账号创建 Key 并复制，回到工作台粘贴即可。', 'info');
+        return popup;
+    } catch (error) {
+        notify(`无法打开内置窗口：${error instanceof Error ? error.message : error}`, 'error');
+        return null;
+    }
+}
+
+async function readClipboard() {
+    try {
+        if (globalThis.navigator?.clipboard?.readText) {
+            const text = await globalThis.navigator.clipboard.readText();
+            if (text && String(text).trim()) return String(text);
+            notify('剪贴板是空的。', 'info');
+            return '';
+        }
+    } catch {
+        notify('浏览器不允许读取剪贴板，请手动粘贴。', 'warning');
+        return '';
+    }
+    notify('当前环境不支持读取剪贴板，请手动粘贴。', 'warning');
+    return '';
 }
 
 function setEphemeralKey(value) {
     state.ephemeralKey = typeof value === 'string' ? value : '';
 }
 
-function refreshKeyStatus(text, tone = 'idle') {
-    state.keyStatus = { tone, text };
-    refresh();
-}
+/* ------------------------------------------------------------------ 外部网关探测 / 测试 */
 
-/* ------------------------------------------------------------------ 网关探测 */
-
-async function doProbe({ silent = false, fromModelsButton = false } = {}) {
-    if (state.busy.probe || state.busy.models) return;
-
-    const input = document.getElementById('hxq-url-input');
-    const raw = input ? input.value : readSettings().baseUrl;
-    const normalized = normalizeBaseUrl(raw);
-    if (!normalized.ok) {
-        state.addressError = normalized.error;
-        refresh();
-        if (!silent) notify(normalized.error, 'error');
-        return;
-    }
-
+async function probeExternal() {
+    if (state.busy.probe) return;
     const settings = readSettings();
-    if (normalized.url !== settings.baseUrl) {
-        const saved = applyAddress(normalized.url, { notifyUser: false });
-        if (!saved.ok) return;
-    } else {
-        state.addressError = '';
-    }
-
     state.busy.probe = true;
-    if (fromModelsButton) state.busy.models = true;
+    bump();
     refresh();
-
-    const key = state.ephemeralKey.trim();
-    const result = await probeGateway(settings.baseUrl, { apiKey: key });
-
+    const result = await probeGatewayViaSt(settings.baseUrl, state.ephemeralKey);
     state.busy.probe = false;
-    state.busy.models = false;
     state.lastProbe = result;
-
     if (result.ok) {
-        state.models = result.models;
+        state.externalModels = result.models;
         state.modelsVersion += 1;
-        state.keyStatus = {
-            tone: 'ok',
-            text: `${key ? '密钥有效' : '网关在线'} · 发现 ${result.models.length} 个模型${result.elapsed ? ` · ${formatMs(result.elapsed)}` : ''}。`,
-        };
-    } else if (result.needsKey) {
-        state.keyStatus = {
-            tone: key ? 'error' : 'warn',
-            text: key ? result.message : '网关在线，需要本地 API Key：请粘贴到上方输入框后再检测。',
-        };
-    } else {
-        state.keyStatus = {
-            tone: result.status && result.status >= 400 && result.status < 500 ? 'warn' : 'error',
-            text: result.message,
-        };
     }
-
     updateSelectionFlags();
+    bump();
     refresh();
-
-    if (!silent) {
-        const tone = result.ok ? 'success' : result.needsKey && !key ? 'warning' : 'error';
-        notify(result.ok && fromModelsButton ? `已拉取 ${result.models.length} 个模型。` : result.message, tone);
-    }
+    const tone = result.ok ? 'success' : result.needsKey && !state.ephemeralKey ? 'warning' : 'error';
+    notify(result.message, tone);
 }
 
-/* ------------------------------------------------------------------ 测试对话 */
-
-function resolveTestModel() {
-    const settings = readSettings();
+function resolveExternalTestModel(settings) {
     if (settings.model) return settings.model;
-    if (Array.isArray(state.models) && state.models.length) return state.models[0];
-
-    const select = document.getElementById('model_custom_select');
-    if (select && typeof select.value === 'string' && select.value && select.value !== 'None') return select.value;
-    const input = document.getElementById('custom_model_id');
-    if (input && typeof input.value === 'string' && input.value.trim()) return input.value.trim();
-
+    if (state.externalModels.length) return state.externalModels[0];
     const info = readConnectionInfo();
-    return typeof info.customModel === 'string' ? info.customModel.trim() : '';
+    return (info.customModel || '').trim();
+}
+
+function resolveInternalTestModel(settings) {
+    const catalog = aiModelCatalog();
+    const base = parseAiModel(settings.model) ? settings.model : (catalog[0]?.id || '');
+    return withThinkingSuffix(base, settings.thinking);
 }
 
 async function runTest() {
     if (state.busy.test) return;
-
-    const input = document.getElementById('hxq-url-input');
-    if (input) {
-        const normalized = normalizeBaseUrl(input.value);
-        if (normalized.ok && normalized.url !== readSettings().baseUrl) {
-            const saved = applyAddress(normalized.url, { notifyUser: false });
-            if (!saved.ok) return;
-        }
-    }
-
     const settings = readSettings();
-    const key = state.ephemeralKey.trim();
-    const baseModel = resolveTestModel();
+    const internal = settings.gatewayMode !== 'external';
+    const model = internal ? resolveInternalTestModel(settings) : resolveExternalTestModel(settings);
 
-    if (!baseModel) {
+    if (!model) {
         state.testResult = {
             ok: false,
             elapsed: 0,
-            message: '还没有可用模型：请先填入密钥并拉取模型目录，或在酒馆的模型下拉框选择模型。',
+            message: internal
+                ? '没有可用的 ai- 模型。'
+                : '还没有可用模型：请先在「网络」里探测外部网关，或在酒馆的模型下拉框选择模型。',
         };
-        state.testVersion += 1;
-        refresh();
-        return;
-    }
-    if (!key && state.lastProbe?.ok !== true) {
-        state.testResult = {
-            ok: false,
-            elapsed: 0,
-            model: baseModel,
-            message: '请先在上方填入本地 API Key 并点击「检测」；若网关未启用密钥（仅本机回环），先检测通过后也可直接测试。',
-        };
-        state.testVersion += 1;
+        bump();
         refresh();
         return;
     }
 
-    const model = withThinkingSuffix(baseModel, settings.thinking);
     state.busy.test = true;
+    bump();
     refresh();
 
-    const result = await testChatCompletion(settings.baseUrl, key, model);
+    let result;
+    if (internal) {
+        result = await engine.testChat({ model });
+    } else {
+        result = await testChatViaSt({ baseUrl: settings.baseUrl, apiKey: state.ephemeralKey, model });
+    }
 
     state.busy.test = false;
     state.testResult = result;
-    state.testVersion += 1;
+    bump();
     refresh();
-
     if (result.ok) notify(`测试成功（${formatMs(result.elapsed)}）。`, 'success');
     else notify(`测试失败：${result.message}`, 'error');
 }
 
-/* ------------------------------------------------------------------ 接入操作 */
+/* ------------------------------------------------------------------ 记录 / 悬浮窗 / 接入 */
 
-async function selectNative() {
-    if (state.mode !== 'native' || !state.registration || state.busy.select) return;
-    state.busy.select = true;
+function setRecordFilter(filter) {
+    state.recordFilter = filter === 'ok' || filter === 'error' ? filter : 'all';
+    bump();
     refresh();
-    try {
-        await selectNativeConnection(state.registration.id);
-        updateSelectionFlags();
-        notify('已选中「汇星桥」，请在 API 连接页粘贴本地 API Key 并点击 Connect。', 'success');
-    } catch (error) {
-        console.error('[汇星桥] 自动选中失败：', error);
-        notify(`自动选中失败：${error instanceof Error ? error.message : error}。请在 API 连接 → Chat Completion Source 里手动选择「汇星桥」。`, 'error');
-    } finally {
-        state.busy.select = false;
-        updateSelectionFlags();
-        refresh();
-        ui?.renderSlot();
-    }
 }
 
-async function applyCompat() {
-    if (state.mode !== 'compat' || state.busy.compat) return;
+function selectRecord(id) {
+    state.selectedRecordId = id || null;
+    bump();
+    refresh();
+}
 
-    const input = document.getElementById('hxq-url-input');
-    if (input) {
-        const saved = applyAddress(input.value, { notifyUser: false });
-        if (!saved.ok) {
-            notify(saved.error, 'error');
-            return;
-        }
+function refreshRecords() {
+    bump();
+    refresh();
+}
+
+function clearAllRecords() {
+    clearRecords();
+    state.selectedRecordId = null;
+    bump();
+    refresh();
+    notify('调用记录已清空。', 'info');
+}
+
+function setFloating(patch = {}) {
+    const settings = readSettings();
+    const next = { ...settings.floating };
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.collapsed !== undefined) next.collapsed = Boolean(patch.collapsed);
+    if (patch.width !== undefined) {
+        const width = Number(patch.width);
+        if (Number.isFinite(width)) next.width = Math.round(Math.min(460, Math.max(220, width)));
     }
+    if (patch.opacity !== undefined) {
+        const opacity = Number(patch.opacity);
+        if (Number.isFinite(opacity)) next.opacity = Math.round(Math.min(1, Math.max(0.3, opacity)) * 100) / 100;
+    }
+    if ('x' in patch) {
+        if (patch.x === null) next.x = null;
+        else if (Number.isFinite(Number(patch.x))) next.x = Math.round(Number(patch.x));
+    }
+    if ('y' in patch) {
+        if (patch.y === null) next.y = null;
+        else if (Number.isFinite(Number(patch.y))) next.y = Math.round(Number(patch.y));
+    }
+    settings.floating = next;
+    saveSettings();
+    bump();
+    refresh();
+}
 
-    state.busy.compat = true;
+function setEphemeralKeyPublic(value) {
+    setEphemeralKey(value);
+}
+
+function openWorkbench(tab = 'overview') {
+    state.workbenchOpen = true;
+    try {
+        workbench?.open(tab);
+    } catch (error) {
+        console.warn('[汇星桥] 打开工作台失败：', error);
+    }
+    bump();
+    refresh();
+}
+
+function closeWorkbench() {
+    state.workbenchOpen = false;
+    try { workbench?.close(); } catch { /* 忽略 */ }
+    bump();
+    refresh();
+}
+
+/**
+ * 接入酒馆（按当前网关模式）：
+ * - 原生模式：选中「汇星桥」Provider 并把连接地址写成模式对应地址；
+ * - 兼容模式：写入酒馆内置 Custom 连接。
+ */
+async function connectTarget() {
+    if (state.busy.select) return;
+    if (state.mode !== 'native' && state.mode !== 'compat') {
+        notify('扩展尚未激活，无法接入。', 'error');
+        return;
+    }
+    state.busy.select = true;
+    bump();
     refresh();
     try {
         const settings = readSettings();
-        const result = await applyCompatConnection({
-            baseUrl: settings.baseUrl,
-            excludeBody: EXCLUDE_BODY_YAML,
-            model: settings.model,
-        });
-        if (!result.ok) throw new Error(result.error || '写入失败');
+        const targetUrl = targetBaseUrl(settings);
+        const internal = settings.gatewayMode !== 'external';
+        if (state.mode === 'native') {
+            await selectNativeConnection(state.registration.id);
+            await sleep(220);
+            fillCustomUrl(targetUrl);
+            if (settings.model) applyModelToConnection(settings.model);
+            await sleep(180);
+        } else {
+            const result = await applyCompatConnection({
+                baseUrl: targetUrl,
+                excludeBody: EXCLUDE_BODY_YAML,
+                model: settings.model,
+            });
+            if (!result.ok) throw new Error(result.error || '写入失败');
+        }
         updateSelectionFlags();
-        notify('已写入内置 Custom 连接：请粘贴本地 API Key 并点击 Connect。', 'success');
+        notify(internal
+            ? '已接入内置网关：酒馆会直接使用扩展提供的 ai- 模型目录，无需填写 API Key。'
+            : '已接入外部网关：请在酒馆 API 连接页粘贴 App 概览页的本地 API Key 并点击 Connect。',
+        internal ? 'success' : 'info');
     } catch (error) {
-        console.error('[汇星桥] 写入 Custom 连接失败：', error);
-        notify(`写入 Custom 连接失败：${error instanceof Error ? error.message : error}。请手动在「API 连接 → Custom」里填写网关地址。`, 'error');
+        console.error('[汇星桥] 接入失败：', error);
+        notify(`接入失败：${error instanceof Error ? error.message : error}。请在酒馆 API 连接页手动选择「汇星桥」。`, 'error');
     } finally {
-        state.busy.compat = false;
+        state.busy.select = false;
         updateSelectionFlags();
+        bump();
         refresh();
+        try { ui?.renderSlot(); } catch { /* 忽略 */ }
+        if (state.mode === 'native' && readSettings().gatewayMode === 'external') {
+            focusCustomKey(320);
+        }
     }
 }
 
-/* ------------------------------------------------------------------ 诊断信息 */
+function openApiPanelAction() {
+    const opened = openApiPanel();
+    if (!opened) notify('没有找到 API 连接面板，请手动打开「API 连接」。', 'warning');
+    else if (readSettings().gatewayMode === 'external') focusCustomKey(360);
+}
+
+/* ------------------------------------------------------------------ 诊断 */
 
 function getDiagnosticsText() {
     const ctx = getContext();
     const settings = readSettings(ctx);
     const conn = readConnectionInfo(ctx);
-    const probe = state.lastProbe;
-    const test = state.testResult;
+    const { target } = computeConnectionTarget(ctx);
+    const stats = engine ? engine.getStats() : null;
     const info = {
         extension: { name: '汇星桥', version: VERSION },
         mode: state.mode,
+        gatewayMode: settings.gatewayMode,
         native: {
             available: Boolean(getNativeApi(ctx)),
             apiVersion: ctx?.customProviders?.apiVersion ?? null,
             registrationId: state.registration?.id ?? null,
             error: state.nativeError || null,
         },
-        storage: {
-            baseUrl: settings.baseUrl,
-            thinking: settings.thinking || '(默认)',
-            favoriteModel: settings.model || '(未选择)',
+        internal: {
+            running: settings.internal.running !== false,
+            upstreamBase: settings.internal.upstreamBase || GEMINI_API_BASE,
+            keyCount: settings.internal.keys.length,
+            keys: settings.internal.keys.map((key) => ({
+                label: key.label,
+                enabled: key.enabled !== false,
+                masked: maskKey(key.key),
+            })),
+            fetchPatched: Boolean(engine?.isInstalled()),
+            stats,
         },
         connection: {
             mainApi: conn.mainApi || null,
@@ -414,33 +705,37 @@ function getDiagnosticsText() {
             activeProviderId: conn.activeProviderId || null,
             customUrl: conn.customUrl ? displayUrl(conn.customUrl) : null,
             customModel: conn.customModel || null,
+            target,
         },
-        probe: probe
+        probe: state.lastProbe
             ? {
-                ok: probe.ok,
-                status: probe.status || null,
-                elapsedMs: probe.elapsed ?? null,
-                modelCount: Array.isArray(probe.models) ? probe.models.length : state.models.length,
-                message: probe.message || null,
+                ok: state.lastProbe.ok,
+                status: state.lastProbe.status ?? null,
+                elapsedMs: state.lastProbe.elapsed ?? null,
+                modelCount: Array.isArray(state.lastProbe.models) ? state.lastProbe.models.length : 0,
+                message: state.lastProbe.message || null,
             }
             : null,
-        key: {
-            enteredInPanel: Boolean(state.ephemeralKey.trim()),
-            status: state.keyStatus?.text || null,
-        },
-        test: test
+        test: state.testResult
             ? {
-                ok: test.ok,
-                status: test.status ?? null,
-                elapsedMs: test.elapsed ?? null,
-                model: test.model || null,
-                message: test.ok ? '(成功)' : test.message || null,
+                ok: state.testResult.ok,
+                status: state.testResult.status ?? null,
+                elapsedMs: state.testResult.elapsed ?? null,
+                model: state.testResult.model || null,
+                message: state.testResult.ok ? '(成功)' : state.testResult.message || null,
             }
             : null,
+        storage: {
+            thinking: settings.thinking || '(默认)',
+            favoriteModel: settings.model || '(未选择)',
+            floating: settings.floating,
+            records: loadRecords().length,
+        },
         page: {
             protocol: typeof location !== 'undefined' ? location.protocol : null,
             host: typeof location !== 'undefined' ? location.host : null,
-            mixedContentRisk: typeof location !== 'undefined' && location.protocol === 'https:' && /^http:\/\//i.test(settings.baseUrl),
+            mixedContentRisk: typeof location !== 'undefined' && location.protocol === 'https:'
+                && settings.gatewayMode === 'external' && /^http:\/\//i.test(settings.baseUrl),
         },
         eventsBound: state.listeners.map(([event]) => event),
     };
@@ -452,12 +747,64 @@ async function copyDiagnostics() {
     notify(ok ? '诊断信息已复制到剪贴板。' : '复制失败，请展开诊断信息手动选择文本。', ok ? 'success' : 'warning');
 }
 
+/* ------------------------------------------------------------------ 快照 */
+
+function getSnapshot() {
+    const ctx = getContext();
+    const settings = readSettings(ctx);
+    const conn = readConnectionInfo(ctx);
+    const { target } = computeConnectionTarget(ctx);
+    const activeId = conn.activeProviderId;
+    const connectedNative = state.mode === 'native'
+        && Boolean(state.registration)
+        && activeId === state.registration.id;
+    const selected = state.mode === 'native'
+        ? Boolean(connectedNative)
+        : (state.mode === 'compat' && conn.source === 'custom' && Boolean(target));
+    const stats = engine ? engine.getStats() : {
+        running: settings.internal.running !== false,
+        keysTotal: settings.internal.keys.length,
+        keysEnabled: settings.internal.keys.filter((key) => key.enabled !== false && key.key).length,
+        keysCooling: 0,
+        todayRequests: 0,
+        todayErrors: 0,
+        todaySuccessRate: null,
+        todayTokens: 0,
+        lastRequestAt: null,
+        patched: false,
+    };
+    const keyStatuses = engine ? engine.getKeyStatuses() : [];
+    return {
+        version: state.version,
+        state,
+        mode: state.mode,
+        nativeError: state.nativeError,
+        settings,
+        connection: conn,
+        target,
+        selected,
+        connectedNative,
+        stats,
+        keyStatuses,
+        records: loadRecords(),
+        modelCatalog: aiModelCatalog(),
+        externalModels: state.externalModels,
+        probe: state.lastProbe,
+        testResult: state.testResult,
+        keyTests: state.keyTests,
+        upstreamTest: state.upstreamTest,
+        recordFilter: state.recordFilter,
+        selectedRecordId: state.selectedRecordId,
+    };
+}
+
 /* ------------------------------------------------------------------ 酒馆事件 */
 
 function onConnectionEvent() {
     updateSelectionFlags();
-    ui?.renderSlot();
+    bump();
     refresh();
+    try { ui?.renderSlot(); } catch { /* 忽略 */ }
 }
 
 function onRequestReady(request, requestContext) {
@@ -472,20 +819,15 @@ function onRequestReady(request, requestContext) {
             if (!expected) return;
             let providerId = requestContext?.customProviderId;
             if (!providerId) {
-                try {
-                    providerId = ctx?.customProviders?.active?.() ?? null;
-                } catch {
-                    providerId = null;
-                }
+                try { providerId = ctx?.customProviders?.active?.() ?? null; } catch { providerId = null; }
             }
             if (providerId !== expected) return;
         } else {
             const info = readConnectionInfo(ctx);
             if (info.source !== 'custom') return;
-            const normalized = normalizeBaseUrl(info.customUrl || '');
-            if (!normalized.ok || normalized.url !== settings.baseUrl) return;
+            const { target } = computeConnectionTarget(ctx);
+            if (!target) return;
         }
-
         request.model = withThinkingSuffix(request.model, settings.thinking);
     } catch (error) {
         console.warn('[汇星桥] 调整请求思考等级失败：', error);
@@ -496,7 +838,6 @@ function bindEvents(ctx) {
     const source = ctx?.eventSource;
     const types = ctx?.eventTypes || ctx?.event_types;
     if (!source || typeof source.on !== 'function' || !types) return;
-
     const specs = [
         [types.CHAT_COMPLETION_SETTINGS_READY, onRequestReady],
         [types.CUSTOM_CONNECTION_CHANGED, onConnectionEvent],
@@ -526,10 +867,56 @@ function unbindEvents(ctx = getContext()) {
             : null;
     if (!off) return;
     for (const [event, handler] of listeners) {
-        try {
-            off(event, handler);
-        } catch { /* 忽略 */ }
+        try { off(event, handler); } catch { /* 忽略 */ }
     }
+}
+
+/* ------------------------------------------------------------------ 魔法棒入口 */
+
+function buildWandEntry() {
+    const item = el('div', {
+        id: 'hxq-wand-entry',
+        class: 'list-group-item flex-container flexGap5 hxq-wand-entry',
+        title: '汇星桥 · 打开内置网关工作台',
+        onclick: () => controller.openWorkbench('overview'),
+    },
+    el('span', { class: 'extensionsMenuExtensionButton hxq-wand-icon', html: LOGO_SVG }),
+    el('span', { class: 'hxq-wand-label' }, '汇星桥'),
+    el('span', { class: 'hxq-dot hxq-dot-idle hxq-wand-dot', id: 'hxq-wand-dot' }));
+    return item;
+}
+
+function mountWandEntry() {
+    if (wandEntry && wandEntry.isConnected) return true;
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu) return false;
+    const old = document.getElementById('hxq-wand-entry');
+    if (old) old.remove();
+    wandEntry = buildWandEntry();
+    menu.append(wandEntry);
+    updateWandDot();
+    return true;
+}
+
+function updateWandDot() {
+    if (!wandEntry || !wandEntry.isConnected) return;
+    const dot = document.getElementById('hxq-wand-dot');
+    if (!dot) return;
+    const settings = readSettings();
+    if (settings.gatewayMode === 'external') {
+        dot.className = `${dotClassFor(state.target === 'external' ? 'ok' : 'warn')} hxq-wand-dot`;
+        return;
+    }
+    if (!settings.internal.running) dot.className = `${dotClassFor('warn')} hxq-wand-dot`;
+    else if (!settings.internal.keys.some((key) => key.enabled !== false && key.key)) dot.className = `${dotClassFor('warn')} hxq-wand-dot`;
+    else dot.className = `${dotClassFor('ok')} hxq-wand-dot`;
+}
+
+function removeWandEntry() {
+    try { wandEntry?.remove(); } catch { /* 忽略 */ }
+    wandEntry = null;
+    const old = document.getElementById('hxq-wand-entry');
+    if (old) old.remove();
 }
 
 /* ------------------------------------------------------------------ 生命周期 */
@@ -537,37 +924,80 @@ function unbindEvents(ctx = getContext()) {
 function controllerApi() {
     return {
         getState: () => state,
+        getSnapshot,
         getContext,
         settings: () => readSettings(),
-        applyAddress,
-        saveAddressFromInput,
+        openWorkbench,
+        closeWorkbench,
+        setGatewayMode,
+        toggleGateway,
+        connectTarget,
         setThinking,
         setFavoriteModel,
-        resolveTestModel,
-        setEphemeralKey,
-        refreshKeyStatus,
-        probeFromInput: (options = {}) => doProbe({ silent: Boolean(options.silent), fromModelsButton: false }),
-        fetchModels: () => doProbe({ silent: false, fromModelsButton: true }),
+        addKeys,
+        removeKey,
+        toggleKey,
+        renameKey,
+        testKey,
+        testAllKeys,
+        openKeyPage,
+        readClipboard,
+        setUpstreamBase,
+        probeUpstream,
+        saveExternalAddress,
+        probeExternal,
         runTest,
-        selectNative,
-        applyCompat,
-        openApiPanel: () => {
-            const opened = openApiPanel();
-            focusCustomKey(360);
-            if (!opened) notify('没有找到 API 连接面板，请手动打开「API 连接」。', 'warning');
-        },
-        openDrawer: () => ui?.openDrawer(),
+        setEphemeralKey: setEphemeralKeyPublic,
+        setRecordFilter,
+        selectRecord,
+        refreshRecords,
+        clearRecords: clearAllRecords,
+        setFloating,
         copyDiagnostics,
         getDiagnosticsText,
+        openApiPanel: openApiPanelAction,
+        openDrawer: () => ui?.openDrawer(),
     };
 }
 
 const controller = controllerApi();
 
+function resetStateAfterDeactivate() {
+    state.activated = false;
+    state.mode = 'idle';
+    state.nativeError = '';
+    state.registration = null;
+    state.lastProbe = null;
+    state.testResult = null;
+    state.keyTests = {};
+    state.upstreamTest = null;
+    state.ephemeralKey = '';
+    state.externalModels = [];
+    state.modelsVersion += 1;
+    state.recordFilter = 'all';
+    state.selectedRecordId = null;
+    state.target = null;
+    state.selected = false;
+    state.connectedNative = false;
+    state.workbenchOpen = false;
+    state.tickCount = 0;
+    state.busy = {
+        probe: false,
+        test: false,
+        select: false,
+        compat: false,
+        toggling: false,
+        saving: false,
+        upstreamTest: false,
+        testingAllKeys: false,
+        keyTests: {},
+    };
+}
+
 function activate() {
     if (state.activated) {
         updateSelectionFlags();
-        ui?.renderSlot();
+        try { ui?.renderSlot(); } catch { /* 忽略 */ }
         refresh();
         return;
     }
@@ -578,9 +1008,8 @@ function activate() {
     state.nativeError = '';
     state.registration = null;
     state.listeners = [];
-    state.activated = false;
 
-    // 1) 尝试原生 Provider；任何失败都降级为兼容模式，绝不让激活流程抛错。
+    // 1) 原生 Provider 或兼容模式
     const providers = getNativeApi(ctx);
     if (providers) {
         try {
@@ -600,37 +1029,75 @@ function activate() {
         state.mode = 'compat';
     }
 
-    // 2) 绑定事件
+    // 2) 事件
     bindEvents(ctx);
 
-    // 3) 挂载界面
+    // 3) 内置网关引擎（拦截 fetch）
+    engine = createEngine({
+        getSettings: () => readSettings(),
+        notify,
+        onChange: () => {
+            bump();
+            refresh();
+        },
+    });
+    try {
+        engine.installFetch();
+    } catch (error) {
+        console.warn('[汇星桥] 安装内置网关拦截失败：', error);
+    }
+
+    // 4) 界面：扩展抽屉、工作台、悬浮窗、魔法棒入口
     if (!ui) ui = createUi(controller);
     const mounted = ui.mountDrawer();
+
+    if (!workbench) workbench = createWorkbench(controller);
+    workbench.mount();
+
+    if (!floating) floating = createFloating(controller);
+    floating.mount();
+
+    mountWandEntry();
+
+    updateSelectionFlags();
     if (state.mode === 'native') {
-        updateSelectionFlags();
-        ui.renderSlot();
-    } else {
-        state.compatSelected = isCompatConnectionActive(settings.baseUrl);
-        state.nativeSelected = false;
+        try { ui.renderSlot(); } catch { /* 忽略 */ }
     }
     state.activated = true;
+    bump();
     refresh();
 
-    // 4) 容器如果还没渲染出来，短时间重试挂载（页面结构异常时兜底）
-    if (!mounted && !state.mountingTimer) {
+    // 5) 页面结构出来得晚时重试挂载（抽屉 / 魔法棒菜单）
+    if ((!mounted || !wandEntry?.isConnected) && !state.mountingTimer) {
         let tries = 0;
         state.mountingTimer = setInterval(() => {
             tries += 1;
-            if (!state.activated || tries > 20) {
+            if (!state.activated || tries > 30) {
                 clearInterval(state.mountingTimer);
                 state.mountingTimer = null;
                 return;
             }
-            if (ui?.mountDrawer()) {
+            try { ui?.mountDrawer(); } catch { /* 忽略 */ }
+            mountWandEntry();
+            if (wandEntry?.isConnected && ui) {
                 clearInterval(state.mountingTimer);
                 state.mountingTimer = null;
             }
         }, 500);
+    }
+
+    // 6) 每秒刷新倒计时；工作台打开时每 5 秒刷新一次统计
+    if (!state.tickTimer) {
+        state.tickTimer = setInterval(() => {
+            if (!state.activated) return;
+            try { workbench?.tick(); } catch { /* 忽略 */ }
+            try { floating?.tick(); } catch { /* 忽略 */ }
+            state.tickCount += 1;
+            if (state.workbenchOpen && state.tickCount % 5 === 0) {
+                bump();
+                refresh();
+            }
+        }, 1000);
     }
 }
 
@@ -639,40 +1106,31 @@ function deactivate() {
         clearInterval(state.mountingTimer);
         state.mountingTimer = null;
     }
+    if (state.tickTimer) {
+        clearInterval(state.tickTimer);
+        state.tickTimer = null;
+    }
 
     unbindEvents();
 
-    // 结束任何挂起的 Provider 注册（官方钩子在 disable 时也会 suspend，unregister 幂等）
-    try {
-        state.registration?.unregister?.();
-    } catch (error) {
-        console.warn('[汇星桥] 注销 Provider 失败：', error);
-    }
+    try { engine?.uninstallFetch(); } catch (error) { console.warn('[汇星桥] 还原 fetch 失败：', error); }
+    engine = null;
+
+    try { state.registration?.unregister?.(); } catch (error) { console.warn('[汇星桥] 注销 Provider 失败：', error); }
     state.registration = null;
 
-    try {
-        ui?.clearSlot();
-        ui?.destroy();
-    } catch (error) {
-        console.warn('[汇星桥] 清理界面失败：', error);
-    }
+    try { floating?.destroy(); } catch (error) { console.warn('[汇星桥] 销毁悬浮窗失败：', error); }
+    floating = null;
+
+    try { workbench?.destroy(); } catch (error) { console.warn('[汇星桥] 销毁工作台失败：', error); }
+    workbench = null;
+
+    try { ui?.clearSlot(); ui?.destroy(); } catch (error) { console.warn('[汇星桥] 清理抽屉失败：', error); }
     ui = null;
 
-    state.activated = false;
-    state.mode = 'idle';
-    state.nativeError = '';
-    state.lastProbe = null;
-    state.keyStatus = { tone: 'idle', text: '尚未检测' };
-    state.models = [];
-    state.modelsVersion += 1;
-    state.testResult = null;
-    state.testVersion += 1;
-    state.addressError = '';
-    state.ephemeralKey = '';
-    state.nativeSelected = false;
-    state.compatSelected = false;
-    state.autoProbed = false;
-    state.busy = { probe: false, models: false, test: false, saving: false, select: false, compat: false };
+    removeWandEntry();
+    resetStateAfterDeactivate();
+    bump();
 }
 
 export function onActivate() {
@@ -695,6 +1153,7 @@ export function onDisable() {
 export const __debug = {
     state,
     controller,
+    getEngine: () => engine,
     getSettings: () => readSettings(),
-    defaultBaseUrl: DEFAULT_BASE_URL,
+    defaultBaseUrl: 'http://127.0.0.1:18080/v1',
 };
