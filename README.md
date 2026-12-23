@@ -4,6 +4,10 @@
 **不需要启动 APK**——只要酒馆页面开着，内置网关就在运行；它把 `ai-`（Gemini API 免费 Key）
 渠道的多 Key 轮询、限额、冷却、流式透传统统放在浏览器里完成。
 
+> **v3.0.2 变化**
+> - 补齐 `ai-` 免费层模型目录：新增 `ai-gemini-3.7-flash`、`ai-gemini-3.5-flash`（与 App 的 ai- 渠道保持一致），
+>   并修正 `gemini-3.5-flash` 的思考等级为 minimal / low / medium / high。
+>
 > **v3.0.1 变化**
 > - **内置网关（无需 APK）**：扩展在页面内接管发往哨兵地址的请求，直接调用 Gemini API 免费层；
 >   支持多 Key 轮询、RPM / TPM / RPD 限额、429 / 401 冷却、思考等级、流式 SSE 与调用记录。
@@ -210,12 +214,12 @@ SillyTavern/public/scripts/extensions/third-party/huixingqiao-sillytavern/
 | 读剪贴板失败 | 浏览器未授权剪贴板；直接手动粘贴 Key 即可 |
 | 外部模式探测失败（跨域 / 混合内容） | 用 `http://` 打开酒馆；跨设备在 App 开启「局域网访问」；用工作台「网络」里的探测按钮（走酒馆服务端） |
 | 旧版酒馆提示兼容模式 | 正常现象：没有 Custom Providers API 时自动使用内置 Custom 连接，功能一致 |
-| 扩展列表里「汇星桥」灰色不可用 | 更新到 v3.0.1 后 `Ctrl + F5` 强刷；仍不行请提供工作台 → 设置 → 诊断信息 |
+| 扩展列表里「汇星桥」灰色不可用 | 更新到 v3.0.2 后 `Ctrl + F5` 强刷；仍不行请提供工作台 → 设置 → 诊断信息 |
 
 ## 文件结构
 
 ```
-manifest.json       扩展清单（无强制版本门槛，版本 3.0.1）
+manifest.json       扩展清单（无强制版本门槛，版本 3.0.2）
 index.js            入口：生命周期、控制器、状态快照、魔法棒入口、悬浮窗/工作台挂载
 lib/
   config.js         常量、ai- 模型目录与限额、地址规整、Key 解析、思考后缀等纯函数
