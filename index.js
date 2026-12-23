@@ -29,7 +29,10 @@ import {
     normalizeGeminiBase,
     parseAiModel,
     parseKeyLines,
+    parseVertexModel,
     popupWindowFeatures,
+    splitCredentialText,
+    vertexModelCatalog,
     withThinkingSuffix,
 } from './lib/config.js';
 import { createEngine } from './lib/engine.js';
@@ -39,8 +42,10 @@ import { getNativeApi, registerNativeProvider, targetBaseUrl, updateNativeProvid
 import { probeGatewayViaSt, testChatViaSt } from './lib/st-proxy.js';
 import {
     addKeysToSettings,
+    addVertexKeysToSettings,
     clearRecords,
     findKey,
+    findKeyEntry,
     loadRecords,
     readSettings,
     removeKeyFromSettings,
@@ -314,8 +319,9 @@ function toggleGateway() {
     bump();
     refresh();
     if (settings.internal.running) {
-        const count = settings.internal.keys.filter((key) => key.enabled !== false && key.key).length;
-        notify(count ? `内置网关已启动（${count} 个 Key 可用）。` : '内置网关已启动，但还没有添加 Key：请到「密钥」里添加 Gemini API 免费 Key。',
+        const count = settings.internal.keys.filter((key) => key.enabled !== false && key.key).length
+            + (settings.internal.vertexKeys || []).filter((key) => key.enabled !== false && key.key).length;
+        notify(count ? `内置网关已启动（${count} 个 Key 可用）。` : '内置网关已启动，但还没有添加 Key：请到「密钥」里添加 Gemini API Key（AIza…）或 Vertex Express Key（AQ.…）。',
             count ? 'success' : 'warning');
     } else {
         notify('内置网关已停止：酒馆的新请求会收到「网关已停止」提示。', 'info');
@@ -326,19 +332,21 @@ function toggleGateway() {
 
 async function testSingleKey(id, { silent = false } = {}) {
     const settings = readSettings();
-    const entry = findKey(settings, id);
-    if (!entry) return null;
+    const found = findKeyEntry(settings, id);
+    if (!found) return null;
+    const { entry, channel } = found;
     if (state.busy.keyTests[id]) return null;
     state.busy.keyTests[id] = true;
     bump();
     refresh();
-    const result = await engine.testKey(entry.key);
+    const result = await engine.testKey(entry.key, channel);
     delete state.busy.keyTests[id];
     state.keyTests[id] = result;
     bump();
     refresh();
     if (!silent) {
-        notify(result.ok ? `${entry.label}：${result.message}` : `${entry.label} 不可用：${result.message}`, result.ok ? 'success' : 'error');
+        const prefix = channel === 'ver' ? 'Vertex ' : '';
+        notify(result.ok ? `${prefix}${entry.label}：${result.message}` : `${prefix}${entry.label} 不可用：${result.message}`, result.ok ? 'success' : 'error');
     }
     return result;
 }
@@ -347,9 +355,15 @@ function testKey(id) {
     return testSingleKey(id, { silent: false });
 }
 
+function allEnabledKeys(settings) {
+    const ai = (settings.internal.keys || []).filter((key) => key.enabled !== false && key.key);
+    const ver = (settings.internal.vertexKeys || []).filter((key) => key.enabled !== false && key.key);
+    return [...ai, ...ver];
+}
+
 async function testAllKeys() {
     if (state.busy.testingAllKeys) return;
-    const keys = readSettings().internal.keys.filter((key) => key.enabled !== false && key.key);
+    const keys = allEnabledKeys(readSettings());
     if (!keys.length) {
         notify('没有可测试的 Key。', 'warning');
         return;
@@ -368,28 +382,54 @@ async function testAllKeys() {
     notify(`批量验证完成：${okCount}/${keys.length} 个 Key 可用。`, okCount === keys.length ? 'success' : 'warning');
 }
 
+/**
+ * 导入凭证：按前缀自动分流（AIza… → ai- 池；AQ.… → ver- 池），去重、入池并后台逐个验证。
+ * 返回 { added, duplicates, rejected, ai, vertex }。
+ */
 function addKeys(rawText) {
-    const { keys, rejected } = parseKeyLines(rawText);
-    if (!keys.length) {
-        notify(rejected.length ? '没有识别到合法的 Key（应为 12 位以上的字母数字串，支持每行一个）' : '请先粘贴要添加的 Key。', 'warning');
-        return { added: 0, duplicates: 0, rejected: rejected.length };
+    const split = splitCredentialText(rawText);
+    const aiKeys = split.ai.keys;
+    const vertexKeys = split.vertex.keys;
+    const rejectedCount = split.rejected.length;
+    if (!aiKeys.length && !vertexKeys.length) {
+        notify(rejectedCount
+            ? '没有识别到合法的 Key（AIza 开头的 Gemini API Key，或 AQ. 开头的 Vertex Express Key）'
+            : '请先粘贴要添加的 Key。', 'warning');
+        return { added: 0, duplicates: 0, rejected: rejectedCount, ai: 0, vertex: 0 };
     }
     const settings = readSettings();
-    const result = addKeysToSettings(settings, rawText);
+    const aiResult = aiKeys.length ? addKeysToSettings(settings, aiKeys, 'manual') : { added: [], duplicates: 0 };
+    const vertexResult = vertexKeys.length ? addVertexKeysToSettings(settings, vertexKeys, 'manual') : { added: [], duplicates: 0 };
     saveSettings();
     bump();
     refresh();
-    if (result.added.length) {
-        notify(`已添加 ${result.added.length} 个 Key${result.duplicates ? `，跳过重复 ${result.duplicates} 个` : ''}${rejected.length ? `，忽略格式不对 ${rejected.length} 行` : ''}。`, 'success');
+
+    const addedEntries = [
+        ...aiResult.added.map((entry) => ({ entry, channel: 'ai' })),
+        ...vertexResult.added.map((entry) => ({ entry, channel: 'ver' })),
+    ];
+    const addedCount = addedEntries.length;
+    const duplicates = (aiResult.duplicates || 0) + (vertexResult.duplicates || 0);
+    if (addedCount) {
+        const parts = [];
+        if (aiResult.added.length) parts.push(`ai- ${aiResult.added.length} 个`);
+        if (vertexResult.added.length) parts.push(`ver- ${vertexResult.added.length} 个`);
+        notify(`已添加 ${addedCount} 个 Key（${parts.join(' · ')}）${duplicates ? `，跳过重复 ${duplicates} 个` : ''}${rejectedCount ? `，忽略格式不对 ${rejectedCount} 行` : ''}。`, 'success');
         void (async () => {
-            for (const entry of result.added) {
-                await testSingleKey(entry.id, { silent: true });
+            for (const item of addedEntries) {
+                await testSingleKey(item.entry.id, { silent: true });
             }
         })();
     } else {
-        notify(`没有新增 Key${result.duplicates ? `（${result.duplicates} 个已存在）` : ''}${rejected.length ? `，${rejected.length} 行格式不对` : ''}。`, 'info');
+        notify(`没有新增 Key${duplicates ? `（${duplicates} 个已存在）` : ''}${rejectedCount ? `，${rejectedCount} 行格式不对` : ''}。`, 'info');
     }
-    return { added: result.added.length, duplicates: result.duplicates, rejected: rejected.length };
+    return {
+        added: addedCount,
+        duplicates,
+        rejected: rejectedCount,
+        ai: aiResult.added.length,
+        vertex: vertexResult.added.length,
+    };
 }
 
 function removeKey(id) {
@@ -482,12 +522,13 @@ async function captureClipboardKeys() {
         notify('浏览器不允许读取剪贴板：请允许剪贴板权限，或到「密钥」页手动粘贴。', 'warning');
         return { ok: false, added: 0, duplicates: 0, found: 0, reason: 'denied' };
     }
-    const keys = extractApiKeysFromText(text);
+    const split = splitCredentialText(text);
+    const keys = [...split.ai.keys, ...split.vertex.keys];
     if (!keys.length) {
-        notify('剪贴板里没有识别到以 AIza 开头的 Gemini API Key。请先在 AI Studio 点 Create API key 并复制整段 Key。', 'warning');
+        notify('剪贴板里没有识别到 Key：支持 AIza 开头的 Gemini API Key 与 AQ. 开头的 Vertex Express Key。请先在 AI Studio 创建 Key 并复制整段内容。', 'warning');
         return { ok: false, added: 0, duplicates: 0, found: 0, reason: 'empty' };
     }
-    // addKeys 内部会过滤格式、去重并异步逐个验证。
+    // addKeys 内部会按前缀分流、去重并异步逐个验证。
     const result = addKeys(keys.join('\n'));
     const added = Number(result?.added) || 0;
     const duplicates = Number(result?.duplicates) || 0;
@@ -545,7 +586,9 @@ function resolveExternalTestModel(settings) {
 
 function resolveInternalTestModel(settings) {
     const catalog = aiModelCatalog();
-    const base = parseAiModel(settings.model) ? settings.model : (catalog[0]?.id || '');
+    const base = (parseAiModel(settings.model) || parseVertexModel(settings.model))
+        ? settings.model
+        : (catalog[0]?.id || '');
     return withThinkingSuffix(base, settings.thinking);
 }
 
@@ -560,7 +603,7 @@ async function runTest() {
             ok: false,
             elapsed: 0,
             message: internal
-                ? '没有可用的 ai- 模型。'
+                ? '没有可用的内置模型（ai- / ver-）。'
                 : '还没有可用模型：请先在「网络」里探测外部网关，或在酒馆的模型下拉框选择模型。',
         };
         bump();
@@ -697,7 +740,7 @@ async function connectTarget() {
         }
         updateSelectionFlags();
         notify(internal
-            ? '已接入内置网关：酒馆会直接使用扩展提供的 ai- 模型目录，无需填写 API Key。'
+            ? '已接入内置网关：酒馆会直接使用扩展提供的 ai- / ver- 模型目录，无需填写 API Key。'
             : '已接入外部网关：请在酒馆 API 连接页粘贴 App 概览页的本地 API Key 并点击 Connect。',
         internal ? 'success' : 'info');
     } catch (error) {
@@ -744,6 +787,12 @@ function getDiagnosticsText() {
             upstreamBase: settings.internal.upstreamBase || GEMINI_API_BASE,
             keyCount: settings.internal.keys.length,
             keys: settings.internal.keys.map((key) => ({
+                label: key.label,
+                enabled: key.enabled !== false,
+                masked: maskKey(key.key),
+            })),
+            vertexKeyCount: (settings.internal.vertexKeys || []).length,
+            vertexKeys: (settings.internal.vertexKeys || []).map((key) => ({
                 label: key.label,
                 enabled: key.enabled !== false,
                 masked: maskKey(key.key),
@@ -846,7 +895,7 @@ function getSnapshot() {
         stats,
         keyStatuses,
         records: loadRecords(),
-        modelCatalog: aiModelCatalog(),
+        modelCatalog: [...aiModelCatalog(), ...vertexModelCatalog()],
         externalModels: state.externalModels,
         probe: state.lastProbe,
         testResult: state.testResult,

@@ -1,8 +1,14 @@
 # 汇星桥 · SillyTavern 扩展
 
 在酒馆里直接运行 **汇星桥**：一个装在酒馆页面里的「内置网关」+ 一个全屏工作台 + 可调悬浮窗。
-**不需要启动 APK**——只要酒馆页面开着，内置网关就在运行；它把 `ai-`（Gemini API 免费 Key）
-渠道的多 Key 轮询、限额、冷却、流式透传统统放在浏览器里完成。
+**不需要启动 APK**——只要酒馆页面开着，内置网关就在运行；它把 `ai-`（Gemini API 免费 Key）与
+`ver-`（Vertex Express）渠道的多 Key 轮询、限额、冷却、流式透传统统放在浏览器里完成。
+
+> **v3.3.0 变化**
+> - **内置网关新增 `ver-` Vertex Express 渠道（13 个模型）**：`AQ.` 开头的 Key 池、4.x 模型自动在 `eu.rep` → `us.rep` 区域端点间切换、按模型每分钟限速（Flash 10 / 4.x 3 / 3.1 Pro 2 次/分等，与 App 一致）、429 指数冷却与 401/403 Key 冷却、原生 SSE 转 OpenAI 流式/非流式输出、思考等级后缀、调用记录。配置 Vertex Key 后 `ver-` 模型会自动出现在酒馆模型下拉框。
+> - **新增「导入凭证」弹窗**：在「密钥」页点「导入凭证」，粘贴或从剪贴板读取多行内容，自动按前缀分流（`AIza…` → ai- 池；`AQ.…` → ver- 池），实时预览识别数量，去重后入池并后台逐个验证。凭证仍只保存在本机酒馆设置里。
+> - **密钥页按渠道分组**：分为「Gemini API 免费 Key（ai-）」与「Vertex Express Key（ver-）」两组，分别显示额度、冷却与测试结果。
+> - `pg-` Playground 账号池与 `rb-` Robin 仍需外部网关（APK）。
 
 > **v3.2.0 变化**
 > - **界面重做成 App 同款全屏布局**：全屏页面（不再是居中弹窗）、顶栏品牌标题 + 状态胶囊、**底部五个导航标签（概览 / 密钥 / 记录 / 代理 / 设置）**、二级页面（模型目录 / 网页登录）带返回箭头并隐藏底部导航；配色取自 App（粉红主色 `#DD2E6C` / 深色 `#0A0B0D`、Material 圆角卡片与胶囊按钮），自动跟随酒馆明暗主题。
@@ -34,7 +40,7 @@
 |---|---|---|
 | `ai-` Gemini API 免费 Key 渠道 | ✅ 完整支持（多 Key 轮询 / 限额 / 冷却 / 流式） | ✅ 支持 |
 | `pg-` Playground 账号池 | ❌ 需要 WebView 签名与 Google 登录态 | ✅ 支持 |
-| `ver-` Vertex Express | ❌ 浏览器无法完成授权与调用 | ✅ 支持 |
+| `ver-` Vertex Express | ✅ 支持（AQ. Key 池 / 区域切换 / 限速冷却 / 流式转换；仅手动粘贴或导入 AQ. Key，不支持 App 的 Google 授权自动出 Key） | ✅ 支持（含自动出 Key） |
 | `rb-` Robin（Gemini App OAuth） | ❌ 需要 Google OAuth 回环 | ✅ 支持 |
 | 模型、记录、限流与冷却状态 | ✅ 工作台内 | ✅ App 或工作台（外部模式） |
 | 网络访问 Google | ✅ 电脑的系统代理 / VPN，或自建反代（模板见「网络」页） | 由 App 内置代理 / 系统网络负责 |
@@ -146,7 +152,7 @@ SillyTavern/public/scripts/extensions/third-party/huixingqiao-sillytavern/
 
 ### 5. 外部网关（APK）模式
 
-需要 `pg-` / `ver-` / `rb-` 渠道时：
+需要 `pg-` / `rb-` 渠道且要自动登录取凭证时（`ver-` 也可在外部模式用 App 的自动出 Key）：
 
 1. 在手机上打开汇星桥 App，启动本地服务，复制概览页的 **本地 API Key**。
 2. 工作台 → **概览** → 网关模式切到「**外部网关（APK）**」。
@@ -180,7 +186,7 @@ SillyTavern/public/scripts/extensions/third-party/huixingqiao-sillytavern/
 |---|---|---|---|
 | `ai-` | Gemini API 免费 Key（AI Studio，`AIza` 开头） | ✅ | ✅ |
 | `pg-` | Playground 账号池 | ❌ | ✅ |
-| `ver-` | Vertex Express（`AQ.` Key） | ❌ | ✅ |
+| `ver-` | Vertex Express（`AQ.` Key） | ✅ | ✅ |
 | `rb-` | Robin（Gemini App OAuth） | ❌ | ✅ |
 
 免费层限额（与 App 一致，按 Key × 模型独立计算，太平洋时间零点重置）：
@@ -218,7 +224,9 @@ SillyTavern/public/scripts/extensions/third-party/huixingqiao-sillytavern/
 | 魔法棒菜单里没有「汇星桥」 | 确认扩展已启用并 `Ctrl + F5` 强刷；扩展会在页面加载后 15 秒内自动重试挂载菜单项。也可直接点页面右下角悬浮窗的「工作台」按钮打开 |
 | 选了 `ai-` 模型发消息提示「尚未添加 Key」 | 工作台 → 密钥 → 添加 Gemini API 免费 Key |
 | 提示「内置网关已停止」 | 工作台 → 概览 → 点「启动网关」，或检查悬浮窗状态 |
-| 提示「仅支持 ai- 渠道」 | `pg-` / `ver-` / `rb-` 需要外部网关（APK）：概览里切到「外部网关（APK）」并接入 App |
+| 提示「仅支持 ai- / ver- 渠道」 | `pg-` / `rb-` 需要外部网关（APK）：概览里切到「外部网关（APK）」并接入 App |
+| 选了 `ver-` 模型提示「尚未添加 Vertex Express Key」 | 工作台 → 密钥 → 导入凭证，粘贴 `AQ.` 开头的 Key；或用 App 添加后再导入 |
+| 模型下拉框里没有 `ver-` 模型 | 先给 ver- 池添加至少一个启用的 `AQ.` Key，再刷新酒馆模型列表 |
 | 模型下拉框是空的 | 打开工作台点「测试对话」验证连通；确认已点「接入酒馆」；再确认酒馆 Chat Completion Source 是「汇星桥」 |
 | 一直 429 / 频繁冷却 | 免费层限额较小：多添加几个 Key，或等冷却结束（密钥页能看到每个模型剩余次数与冷却倒计时） |
 | 上游连不上 / 浏览器报 CORS | 检查电脑是否能访问 Google；不能的话在「网络」里用反代模板搭一个反代并填到「Gemini 上游地址」；自建反代要带 `Access-Control-Allow-Origin` 等跨域头，流式卡住检查是否关闭了缓冲 |
@@ -228,17 +236,17 @@ SillyTavern/public/scripts/extensions/third-party/huixingqiao-sillytavern/
 | 找不到扩展设置里的汇星桥面板 | v3.1.0 起已刻意从扩展设置列表移除，入口只有悬浮窗与魔法棒菜单 |
 | 外部模式探测失败（跨域 / 混合内容） | 用 `http://` 打开酒馆；跨设备在 App 开启「局域网访问」；用工作台「网络」里的探测按钮（走酒馆服务端） |
 | 旧版酒馆提示兼容模式 | 正常现象：没有 Custom Providers API 时自动使用内置 Custom 连接，功能一致 |
-| 扩展列表里「汇星桥」灰色不可用 | 更新到 v3.2.0 后 `Ctrl + F5` 强刷；仍不行请提供工作台 → 设置 → 诊断信息 |
+| 扩展列表里「汇星桥」灰色不可用 | 更新到 v3.3.0 后 `Ctrl + F5` 强刷；仍不行请提供工作台 → 设置 → 诊断信息 |
 
 ## 文件结构
 
 ```
-manifest.json       扩展清单（无强制版本门槛，版本 3.2.0）
+manifest.json       扩展清单（无强制版本门槛，版本 3.3.0）
 index.js            入口：生命周期、控制器、状态快照、魔法棒入口、悬浮窗/工作台挂载
 lib/
-  config.js         常量、ai- 模型目录与限额、地址规整、Key 解析、思考后缀等纯函数
-  store.js          扩展设置（extensionSettings）与调用记录（localStorage）读写
-  engine.js         内置网关引擎：多 Key 轮询、RPM/TPM/RPD 限额、冷却、流式 SSE、fetch 拦截
+  config.js         常量、ai- / ver- 模型目录与限额、地址规整、Key 解析与分流、思考后缀等纯函数
+  store.js          扩展设置（extensionSettings）与调用记录（localStorage）读写，ai / ver Key 池
+  engine.js         内置网关引擎：ai- / ver- 渠道、多 Key 轮询、限额、冷却、流式 SSE、fetch 拦截
   native.js         原生 Custom Provider 注册与定义（内置 → 哨兵地址 / 外部 → App 地址）
   st-bridge.js      酒馆设置、DOM 输入、Provider 选择与官方 API 桥接
   st-proxy.js       外部网关探测与测试对话（经酒馆服务端转发）
