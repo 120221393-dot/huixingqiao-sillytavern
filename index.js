@@ -21,6 +21,7 @@ import {
     VERSION,
     aiModelCatalog,
     displayUrl,
+    extractApiKeysFromText,
     formatMs,
     isInternalBaseUrl,
     maskKey,
@@ -28,6 +29,7 @@ import {
     normalizeGeminiBase,
     parseAiModel,
     parseKeyLines,
+    popupWindowFeatures,
     withThinkingSuffix,
 } from './lib/config.js';
 import { createEngine } from './lib/engine.js';
@@ -425,21 +427,71 @@ function renameKey(id, label) {
     refresh();
 }
 
-function openKeyPage() {
+function normalizeBrowserTarget(raw) {
+    try {
+        const url = new URL(String(raw ?? '').trim());
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+        return url.toString();
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 用独立窗口打开官方页面（类似 App 的内置浏览器页）：
+ * Google 登录 / AI Studio 禁止被 iframe 嵌入，只能用独立窗口承载；窗口尺寸按手机竖屏设置。
+ */
+function openBrowserPage(rawUrl) {
+    const url = normalizeBrowserTarget(rawUrl);
+    if (!url) {
+        notify('地址不合法：仅支持 http / https 页面。', 'warning');
+        return null;
+    }
     try {
         const popup = typeof globalThis.open === 'function'
-            ? globalThis.open(AISTUDIO_KEY_URL, 'hxq-aistudio', 'popup=yes,width=560,height=780,noopener=no')
+            ? globalThis.open(url, 'hxq-browser', popupWindowFeatures())
             : null;
         if (!popup) {
-            notify(`浏览器拦截了弹窗：请允许本站弹出窗口，或手动打开 ${AISTUDIO_KEY_URL}`, 'warning');
+            notify(`浏览器拦截了弹窗：请允许本站弹出窗口，或手动打开 ${url}`, 'warning');
             return null;
         }
-        notify('已打开 AI Studio 领取 Key 窗口：登录 Google 账号创建 Key 并复制，回到工作台粘贴即可。', 'info');
+        try { popup.focus?.(); } catch { /* 忽略 */ }
+        notify('已打开内置浏览器窗口：登录 Google 后复制 Key，回到「浏览器」页点「读取剪贴板并添加」。', 'info');
         return popup;
     } catch (error) {
         notify(`无法打开内置窗口：${error instanceof Error ? error.message : error}`, 'error');
         return null;
     }
+}
+
+function openKeyPage() {
+    return openBrowserPage(AISTUDIO_KEY_URL);
+}
+
+/** 从剪贴板识别 AIza… Key 并直接加入 Key 池（登录后复制 Key 即可一键收取）。 */
+async function captureClipboardKeys() {
+    let text = '';
+    try {
+        if (globalThis.navigator?.clipboard?.readText) {
+            text = await globalThis.navigator.clipboard.readText();
+        } else {
+            notify('当前环境不支持读取剪贴板，请到「密钥」页手动粘贴。', 'warning');
+            return { ok: false, added: 0, duplicates: 0, found: 0, reason: 'unsupported' };
+        }
+    } catch {
+        notify('浏览器不允许读取剪贴板：请允许剪贴板权限，或到「密钥」页手动粘贴。', 'warning');
+        return { ok: false, added: 0, duplicates: 0, found: 0, reason: 'denied' };
+    }
+    const keys = extractApiKeysFromText(text);
+    if (!keys.length) {
+        notify('剪贴板里没有识别到以 AIza 开头的 Gemini API Key。请先在 AI Studio 点 Create API key 并复制整段 Key。', 'warning');
+        return { ok: false, added: 0, duplicates: 0, found: 0, reason: 'empty' };
+    }
+    // addKeys 内部会过滤格式、去重并异步逐个验证。
+    const result = addKeys(keys.join('\n'));
+    const added = Number(result?.added) || 0;
+    const duplicates = Number(result?.duplicates) || 0;
+    return { ok: added > 0, added, duplicates, found: keys.length, masked: keys.map(maskKey) };
 }
 
 async function readClipboard() {
@@ -948,6 +1000,8 @@ function controllerApi() {
         testKey,
         testAllKeys,
         openKeyPage,
+        openBrowserPage,
+        captureClipboardKeys,
         readClipboard,
         setUpstreamBase,
         probeUpstream,
