@@ -4,8 +4,11 @@
 **不需要启动 APK**——只要酒馆页面开着，内置网关就在运行；它把 `ai-`（Gemini API 免费 Key）与
 `ver-`（Vertex Express）渠道的多 Key 轮询、限额、冷却、流式透传统统放在浏览器里完成。
 
+> **v3.3.2 变化**
+> - **移除已下线的 ver- 模型**：Google 在 2026-11 关停了 `gemini-3.6-flash`，并把 `gemini-3.5-flash` 路由到已关停的 3.6（两者在 Vertex 上返回 404「没有该模型」），已从 ver- 模型目录移除。当前可用：`gemini-3.8-flash`（最新主力）、`gemini-3.5-flash-lite`、`gemini-3.7-flash`、4.x（helium / neon / hydrogen / carbon / argon）等。
+>
 > **v3.3.0 变化**
-> - **内置网关新增 `ver-` Vertex Express 渠道（13 个模型）**：`AQ.` 开头的 Key 池、4.x 模型自动在 `eu.rep` → `us.rep` 区域端点间切换、按模型每分钟限速（Flash 10 / 4.x 3 / 3.1 Pro 2 次/分等，与 App 一致）、429 指数冷却与 401/403 Key 冷却、原生 SSE 转 OpenAI 流式/非流式输出、思考等级后缀、调用记录。配置 Vertex Key 后 `ver-` 模型会自动出现在酒馆模型下拉框。
+> - **内置网关新增 `ver-` Vertex Express 渠道（11 个模型）**：`AQ.` 开头的 Key 池、4.x 模型自动在 `eu.rep` → `us.rep` 区域端点间切换、按模型每分钟限速（Flash 10 / 4.x 3 / 3.1 Pro 2 次/分等，与 App 一致）、429 指数冷却与 401/403 Key 冷却、原生 SSE 转 OpenAI 流式/非流式输出、思考等级后缀、调用记录。配置 Vertex Key 后 `ver-` 模型会自动出现在酒馆模型下拉框。
 > - **新增「导入凭证」弹窗**：在「密钥」页点「导入凭证」，粘贴或从剪贴板读取多行内容，自动按前缀分流（`AIza…` → ai- 池；`AQ.…` → ver- 池），实时预览识别数量，去重后入池并后台逐个验证。凭证仍只保存在本机酒馆设置里。
 > - **密钥页按渠道分组**：分为「Gemini API 免费 Key（ai-）」与「Vertex Express Key（ver-）」两组，分别显示额度、冷却与测试结果。
 > - `pg-` Playground 账号池与 `rb-` Robin 仍需外部网关（APK）。
