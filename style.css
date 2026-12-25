@@ -434,6 +434,18 @@
     white-space: nowrap;
 }
 
+.hxq-chip-tier {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(234, 115, 0, 0.2);
+    color: #ffb366;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
 .hxq-chip i {
     font-size: 10px;
     color: #ffe08a;

@@ -99,6 +99,7 @@ const state = {
     upstreamTest: null,
     ephemeralKey: '',
     externalModels: [],
+    externalModelTiers: {},
     modelsVersion: 0,
     recordFilter: 'all',
     selectedRecordId: null,
@@ -568,6 +569,7 @@ async function probeExternal() {
     state.lastProbe = result;
     if (result.ok) {
         state.externalModels = result.models;
+        state.externalModelTiers = result.modelTiers || {};
         state.modelsVersion += 1;
     }
     updateSelectionFlags();
@@ -897,6 +899,7 @@ function getSnapshot() {
         records: loadRecords(),
         modelCatalog: [...aiModelCatalog(), ...vertexModelCatalog()],
         externalModels: state.externalModels,
+        externalModelTiers: state.externalModelTiers,
         probe: state.lastProbe,
         testResult: state.testResult,
         keyTests: state.keyTests,
@@ -1084,6 +1087,7 @@ function resetStateAfterDeactivate() {
     state.upstreamTest = null;
     state.ephemeralKey = '';
     state.externalModels = [];
+    state.externalModelTiers = {};
     state.modelsVersion += 1;
     state.recordFilter = 'all';
     state.selectedRecordId = null;
